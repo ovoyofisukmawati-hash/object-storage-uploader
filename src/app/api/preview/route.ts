@@ -1,26 +1,27 @@
-import { GetObjectCommand } from "@aws-sdk/client-s3";
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { NextResponse } from "next/server";
-import { hasValidSession, unauthorized } from "@/lib/auth";
-import { getBucket, getS3Client, isManagedKey } from "@/lib/s3";
+import { getBucket, isManagedKey } from "@/lib/s3";
 
 export const runtime = "nodejs";
 
 export async function GET(request: Request) {
-  if (!(await hasValidSession())) return unauthorized();
   const key = new URL(request.url).searchParams.get("key") ?? "";
   if (!isManagedKey(key) || !/\.(png|jpe?g|gif|webp|avif)$/i.test(key)) {
     return NextResponse.json({ error: "Preview hanya tersedia untuk gambar." }, { status: 400 });
   }
-  try {
-    const url = await getSignedUrl(getS3Client(), new GetObjectCommand({
-      Bucket: getBucket(),
-      Key: key,
-      ResponseContentDisposition: "inline",
-    }), { expiresIn: 120 });
-    return NextResponse.redirect(url, { status: 302, headers: { "Cache-Control": "private, no-store" } });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Gagal membuat preview.";
-    return NextResponse.json({ error: message }, { status: 500 });
+
+  const publicBaseUrl = process.env.S3_PUBLIC_BASE_URL?.trim().replace(/\/$/, "");
+  if (!publicBaseUrl) {
+    return NextResponse.json({
+      error: "S3_PUBLIC_BASE_URL belum dikonfigurasi. Aktifkan akses publik bucket dan setel domain publik.",
+      bucket: getBucket(),
+      key,
+    }, { status: 503 });
   }
+
+  const encodedKey = key.split("/").map((segment) => encodeURIComponent(segment)).join("/");
+  const url = `${publicBaseUrl}/${encodedKey}`;
+  return NextResponse.redirect(url, {
+    status: 302,
+    headers: { "Cache-Control": "public, max-age=3600, s-maxage=86400" },
+  });
 }
